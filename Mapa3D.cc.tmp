@@ -1,0 +1,320 @@
+#include "Mapa3D.h"
+
+Mapa3D::Mapa3D(){
+  nSets=0;
+  nLa=0;
+  nLb=0;
+  matches = 0;
+}
+
+Mapa3D::Mapa3D(BodyEye *mBe){
+  myBodyeye=mBe;
+  nSets=0;
+  nLa=0;
+  nLb=0;
+  matches = 0;
+}
+
+Mapa3D::~Mapa3D(){
+}
+
+void Mapa3D::setBE(BodyEye *mBe){
+  myBodyeye=mBe;
+}
+
+std::vector<Corner> Mapa3D::loadLaserReadings(const char *FileName){
+  std::vector<Corner> lectura;
+  Corner corn;
+  FILE *file = fopen(FileName, "r");
+  while(!feof(file)){
+    fscanf( file, "%f %f\n", &(corn.x), &(corn.y) );
+    lectura.push_back(corn);
+  }
+  fclose(file);
+  return (lectura);
+}
+
+std::vector<LaserLines::Line> Mapa3D::getLaserLines(std::vector<Corner> corners,
+						double THRESHOLD, int MinPoints,
+						bool DoFit){
+  std::vector<LaserLines::Line> lines;
+  if ( !corners.empty() ) {
+    lines = LaserLines::extractLines( corners, THRESHOLD, 15, 300 );
+      
+    std::vector<LaserLines::Line>::iterator it = lines.begin(); 
+    while (it != lines.end()) {
+      if (it->nPoints <= MinPoints)
+        lines.erase(it);
+      else
+        it++;
+    }
+      
+    if (DoFit) 
+      LaserLines::CorrectCorners( lines );      
+  }
+  return lines;
+}
+
+
+void Mapa3D::saveLaserLines3D(const char *FileName, std::vector<Line3D> vL3D){
+  std::ofstream archivo (FileName);
+  int cont=1;
+  if (archivo.is_open()) {
+    std::cerr << "Saving Laser Lines ...";
+    archivo << "DefVarsN3();\n:N3_IPNS;\n//:N3_SOLID;\n:N3_SHOW_IMAG;\n:Red;\nE=e^e0;\nIe=E*;\n\n";
+    for ( std::vector<Line3D>::iterator it = vL3D.begin(); it != vL3D.end(); it++ ) { 
+    //  archivo << it->p1 << " " << it->p2 << std::endl;
+        archivo << "a" << cont << "=VecN3" << it->p1 << ";\n";
+        archivo << "b" << cont << "=VecN3" << it->p2 << ";\n";
+        archivo << "L" << cont << "= a" << cont << " ^ b" << cont << " ^ e ;";
+        archivo << " ?l" << cont << "= *L" << cont << " ;\n";
+        archivo << "/*************************************/\n";
+	cont++;
+    }
+    archivo.close();
+    std::cerr << " ... File: " << FileName << " created, " << std::endl;
+  }
+}
+
+void Mapa3D::parametros(std::vector<Conformal::linea> lines){
+  for(std::vector<Conformal::linea>::iterator lit=lines.begin();lit!=lines.end();lit++) {
+    c1 = pl3dapl2d(lit->p1);
+    c2 = pl3dapl2d(lit->p2);
+    if (nSets){ Lb[ nLb++ ] = Match::GetLineParameters(c1,c2); }  // nSet > 0
+    else { La[ nLa++ ] = Match::GetLineParameters(c1,c2); } // nSet = 0
+  }
+}
+
+std::vector<Conformal::linea> Mapa3D::aConformal(std::vector<LaserLines::Line> lines){
+  Conformal::linea lc;
+  std::vector<Conformal::linea> vLc;
+  for(std::vector<LaserLines::Line>::iterator llit=lines.begin();llit!=lines.end();llit++) {
+    
+    p1=pl2dapl3d(llit->p1.x, llit->p1.y);
+    p2=pl2dapl3d(llit->p2.x, llit->p2.y);
+
+    lc = cnfml.extractLin(p1,p2);
+    vLc.push_back(lc);
+  }
+  return (vLc);
+}
+
+std::vector<Conformal::linea> Mapa3D::transLaG(std::vector<Conformal::linea> lctmp){
+  std::vector<Conformal::linea> vLin;
+  clifford res;
+  Conformal::linea lin;
+  for(std::vector<Conformal::linea>::iterator lit=lctmp.begin();lit!=lctmp.end();lit++) {
+    res = desprecia( myBodyeye->gotoLaser( lit->pp ) );
+    lin=cnfml.extractLin(PPcomp(res,0), PPcomp(res,1));
+    vLin.push_back( lin );
+  }
+  return(vLin);
+}
+
+void Mapa3D::procesa(std::vector<LaserLines::Line> lines){
+  short cont;
+  if(nSets){
+    linesL.clear(); mapaL.clear(); mapaTmp.clear(); nLb=0;
+    linesL=lines;
+    mapaL=aConformal(lines);
+    mapaTmp=transLaG(mapaL);
+    parametros(mapaTmp);
+    // Perform the matching
+    Match::errorRho = 25.0f;
+    Match::errorTheta = 3.0f*UNGRADO;
+
+    matches = new int[nLa];
+    nMatches = Match::MatchLinesWMatrixIdx(La, nLa, Lb, nLb, 5.0, matches);
+    std::cerr << "nMatches = " << nMatches << std::endl;
+    for(cont=0;cont<nLa;cont++){
+      std::cerr << "m "<< cont << " -> " << matches[cont] <<  std::endl;
+      //std::cerr << mapaG[cont].p1 << " " << mapaG[cont].p2 << std::endl;
+      //if (matches[cont]>-1)
+        //std::cerr << mapaTmp[matches[cont]].p1 << " " << mapaTmp[matches[cont]].p2 <<  std::endl;
+    }
+    nMatches = Match::MatchLinesWMatrixIdx2(La, nLa, Lb, nLb, matches, 50.0f);
+    std::cerr << "nMatches = " << nMatches << std::endl;
+    for(cont=0;cont<nLa;cont++){
+      std::cerr << "m "<< cont << " -> " << matches[cont] <<  std::endl;
+      std::cerr << "La "<< cont << " -> " << La[cont].rTheta << ", " << La[cont].theta << ", " << La[cont].rho <<  std::endl;
+      std::cerr << "Lb "<< cont << " -> " << Lb[cont].rTheta << ", " << Lb[cont].theta << ", " << Lb[cont].rho <<  std::endl;
+    }
+
+    Match::LineParams l1,l2;
+    Conformal::linea cl1,cl2;
+    clifford ver[8], res;
+    short k,l;
+    double dRho, dTheta, rProm, tProm;
+    double x1=0,y1=0, xProm,yProm;
+    xProm = 0.0;
+    yProm = 0.0;
+    rProm = 0.0;
+    tProm = 0.0;
+    for(cont=0;cont<nLa;cont++) {
+      if (matches[cont] > -1) {
+	l1 = La[cont];
+	l2 = Lb[ matches[cont] ];
+	dRho = fabs(l1.rho - l2.rho);
+	dTheta = Match::diffTheta(l1.rTheta, l2.rTheta, 4.0f);
+
+	x1 += l1.px - l2.px;
+	y1 += l1.py - l2.py;
+
+	xProm += fabs(l1.px - l2.px);
+	yProm += fabs(l1.py - l2.py);
+
+	rProm += dRho;
+	tProm += dTheta;
+
+	/*
+	cl1 = mapaG[ cont ];
+	cl2 = mapaTmp[ matches[cont] ];
+
+	cl1.l=desprecia(cl1.l);
+	cl2.l=desprecia(cl2.l);
+
+	cl1.l=normD( cl1.l);
+	cl2.l=normD( cl2.l);
+	*/
+
+	//cl1.l.norm();
+	//cl2.l.norm();
+
+	/*
+	k=getVersor(desprecia(cl1.l), desprecia(cl2.l), ver);
+	cError(k);
+	cl1.l = normC(cl1.l);
+	cl2.l = normC(cl2.l);
+	*/
+	//for (l=0;l<k;l++) {
+	/* 
+	for (l=0;l<1;l++) {
+	  cError("VERSOR= " << ver[l]);
+	  cError(desprecia(ver[l]*~ver[l]));
+	  res=ver[l]*cl1.l* ~ver[l];
+	  cError("Diff " << l << " : " << desprecia(res));
+	  cError("Diff " << l << " : " << desprecia(cl2.l));
+	  res=cl2.l - res;
+	  cError("Diff " << l << " : " << desprecia(res));
+	}
+	 */
+	/*cError("r1: " << l1.rho << " t1: " << l1.rTheta);
+	cError("r2: " << l2.rho << " t2: " << l2.rTheta);
+	cError(cont << ". r: " << dRho << " t: " << dTheta << " T: " << dTheta*UNRADIAN );
+	cError("x1: " << l1.px << " y1: " << l1.py);
+	cError("x2: " << l2.px << " y2: " << l2.py);
+	cError("__________________________________");
+	*/
+      }
+    }
+    /*
+    std::cerr << "xP: " << xProm << " yP: " << yProm;
+    cError("  XP: " << xProm/nMatches << " YP: " << yProm/nMatches );
+    std::cerr << "xp: " << x1 << " yp: " << y1;
+    cError("  XP: " << x1/nMatches << " YP: " << y1/nMatches );
+    */
+    std::cerr << "rP: " << rProm << " tP: " << tProm;
+    cError("  RP: " << rProm/nMatches << " TP: " << tProm/nMatches );
+    cError("r : " << tProm*UNRADIAN << " R : " << (tProm/nMatches)*UNRADIAN );
+
+    xProm=(rProm/nMatches)*cos(tProm/nMatches);
+    yProm=(rProm/nMatches)*sin(tProm/nMatches);
+
+    cError("X : " << xProm << " Y : " << yProm );
+
+    delete [] matches;
+  }
+  else {
+    linesG=lines;
+    mapaG=aConformal(lines);
+    mapaG=transLaG(mapaG);
+    parametros(mapaG);
+  }
+  nSets++;
+}
+
+std::vector<Line3D> Mapa3D::getL3D(std::vector<LaserLines::Line> lines){
+  std::vector<Conformal::linea> linesC;
+  std::vector<Line3D> lines3D;
+  Line3D l3D;
+  linesC=aConformal(lines);
+  linesC=transLaG(linesC);
+  for(std::vector<Conformal::linea>::iterator lit=linesC.begin();lit!=linesC.end();lit++) {
+    l3D.p1=lit->p1;
+    l3D.p2=lit->p2;
+    lines3D.push_back(l3D);
+  }
+  return (lines3D);
+}
+
+std::vector<Line3D> Mapa3D::getLL3D(){
+  std::vector<Line3D> lines3D;
+  Line3D l3D;
+  for(std::vector<Conformal::linea>::iterator lit=mapaTmp.begin();lit!=mapaTmp.end();lit++) {
+    l3D.p1=lit->p1;
+    l3D.p2=lit->p2;
+    lines3D.push_back(l3D);
+  }
+  return (lines3D);
+}
+
+std::vector<Line3D> Mapa3D::getGL3D(){
+  std::vector<Line3D> lines3D;
+  Line3D l3D;
+  for(std::vector<Conformal::linea>::iterator lit=mapaG.begin();lit!=mapaG.end();lit++) {
+    l3D.p1=lit->p1;
+    l3D.p2=lit->p2;
+    lines3D.push_back(l3D);
+  }
+  return (lines3D);
+}
+
+void Mapa3D::clear(){
+  nSets=0;	  nLa=0;	  nLb=0;
+  mapaG.clear();  mapaL.clear();
+  linesG.clear(); linesL.clear(); mapaTmp.clear();
+  c1.x=10; c1.y=20;
+  c2.x=-5; c2.y=20;
+  cError("y=20");
+  cError(Match::GetLineParameters(c1,c2));
+  c1.x=-20; c1.y=-20;
+  c2.x=15; c2.y=-20;
+  cError("y=-20");
+  cError(Match::GetLineParameters(c1,c2));
+  c1.x=20; c1.y=-22;
+  c2.x=20; c2.y=20;
+  cError("x=-20");
+  cError(Match::GetLineParameters(c1,c2));
+  c1.x=-20; c1.y=-223;
+  c2.x=-20; c2.y=223;
+  cError("x=10");
+  cError(Match::GetLineParameters(c1,c2));
+  c1.x=130; c1.y=-223;
+  c2.x=-130; c2.y=23;
+  cError("x=10");
+  cError(Match::GetLineParameters(c1,c2));
+  c1.x=10; c1.y=20;
+  c2.x=30; c2.y=40;
+  cError("x=10");
+  cError(Match::GetLineParameters(c1,c2));
+}
+
+Point3D Mapa3D::pl2dapl3d(float px, float py){
+  Point3D salida;
+
+  salida.z = px;	//= px + 100; 
+  salida.x = -py;	//= -(py + 50);
+  salida.y = 0;		//= ALTURA_DEL_LASER;  
+
+  return (salida);
+}
+
+Corner Mapa3D::pl3dapl2d(Point3D p3D){
+  Corner salida;
+
+  salida.x =  p3D.z;
+  salida.y = -p3D.x;
+
+  return (salida);
+}
+
